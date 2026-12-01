@@ -1,4 +1,4 @@
-# Weak ETH bridge (Stage A)
+# Weak ETH bridge (Stages A and B)
 
 A Lean 4 / Mathlib proof that the Weak Exponential Time Hypothesis as stated for
 [Left to Solve](https://lefttosolve.com) (Mathlib `TM2` machines, inputs as bitstrings, a
@@ -33,10 +33,40 @@ theorem WeakETHBridge.siteWeakETH_implies_openAI_WeakETH (hsim : SimulationHypot
 Consequently, results that OpenAI proves from `WeakETH` (for example the `Ω(n √log n)` lower bound for
 multitape integer multiplication) hold under the site's statement plus `SimulationHypothesis`.
 
+## Stage B: the multitape simulation is proved
+
+```lean
+theorem WeakETHBridge.Sim.simulate (M : FiniteMultiTapeMachine) (input : List Bool) (b : Bool) (t : ℕ)
+    (h : MultiTapeHaltsIn M input b t) :
+    Nonempty (TM2OutputsInTime (Sim.tm M) input (some [b])
+      ((2 * Fintype.card M.K + 4) * (t + input.length + 1)))
+
+theorem WeakETHBridge.simulationHypothesis_of_encoding :
+    EncodingHypothesis → SimulationHypothesis
+
+theorem WeakETHBridge.siteWeakETH_implies_openAI_WeakETH' (henc : EncodingHypothesis) :
+    SiteWeakETH → WeakETH
+```
+
+All three report only `propext`, `Classical.choice`, `Quot.sound`.
+
+`Sim.tm M` is an explicit Mathlib `FinTM2` that simulates any OpenAI `FiniteMultiTapeMachine` `M`. Each
+tape `k` is a pair of stacks: the reversed left part, and the head cell followed by the right part.
+The machine has four labels:
+- copy the input onto the input tape's left stack (reversed);
+- move it to the right stack;
+- simulate: read every head, then write and move every tape, all in **one** `TM2` step per multitape step;
+- clear all stacks and output the answer bit.
+
+The bound is linear: `(2|K| + 4)(t + n + 1)` steps for a run of `t` multitape steps on input length `n`.
+
+So the remaining assumption is now `EncodingHypothesis`. It says that composing `Sim.tm M` with a
+polynomial-time re-encoding (site encoding → OpenAI's unary, sorted `encodeCNF`) gives a `TM2` decider
+for the site's language. That is Stage C (the transducer, plus `TM2` composition).
+
 ## Roadmap
 
-- Stage B: prove the multitape-to-`TM2` simulation.
-- Stage C: prove the polynomial-time re-encoding into OpenAI's format.
+- Stage C: the re-encoding transducer and `TM2` composition, discharging `EncodingHypothesis`.
 
 ## Building
 
