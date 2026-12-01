@@ -1,4 +1,4 @@
-# Weak ETH bridge (Stages A and B)
+# Weak ETH bridge (Stages A, B and C1)
 
 A Lean 4 / Mathlib proof that the Weak Exponential Time Hypothesis as stated for
 [Left to Solve](https://lefttosolve.com) (Mathlib `TM2` machines, inputs as bitstrings, a
@@ -64,9 +64,32 @@ So the remaining assumption is now `EncodingHypothesis`. It says that composing 
 polynomial-time re-encoding (site encoding → OpenAI's unary, sorted `encodeCNF`) gives a `TM2` decider
 for the site's language. That is Stage C (the transducer, plus `TM2` composition).
 
+## Stage C1: composing `TM2` machines
+
+```lean
+theorem WeakETHBridge.Compose.compose (f : A.Γ A.k₁ → B.Γ B.k₀) ...
+    (hA : TM2OutputsInTime A l (some l') m₁) (hB : TM2OutputsInTime B (l'.map f) (some l'') m₂) :
+    Nonempty (TM2OutputsInTime (Compose.tm A B f) l (some l'') (m₂ + (2 * l'.length + 2) + m₁))
+
+theorem WeakETHBridge.Compose.computable_comp
+    (h₁ : TM2ComputableInTime ea eb f₁) (h₂ : TM2ComputableInTime eb ec f₂) ... (len : ℕ → ℕ)
+    (hlen : ∀ a, (eb (f₁ a)).length ≤ len (ea a).length) (hmono : Monotone h₂.time) :
+    ∃ h : TM2ComputableInTime ea ec (f₂ ∘ f₁),
+      ∀ n, h.time n = h₂.time (len n) + (2 * len n + 2) + h₁.time n
+```
+
+Both report only `propext`, `Classical.choice`, `Quot.sound`. `Compose.tm A B f` is a general `FinTM2`
+construction, independent of Weak ETH:
+- its stacks are `A`'s, `B`'s, and one temporary stack;
+- `A`'s program runs with `halt` replaced by a jump to a transfer routine;
+- the transfer moves `A`'s output through the temporary stack onto `B`'s input stack, in order;
+- then `B`'s program runs.
+
 ## Roadmap
 
-- Stage C: the re-encoding transducer and `TM2` composition, discharging `EncodingHypothesis`.
+- Stage C2: the re-encoding transducer (site encoding → OpenAI's `encodeCNF` of the renamed formula) as a
+  polynomial-time `TM2` machine. Together with C1 and Stage B, this discharges `EncodingHypothesis`.
+  The output-length bound needed here was proved by sturdy4days (PR #167973 discussion).
 
 ## Building
 
