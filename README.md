@@ -57,6 +57,21 @@ So any result OpenAI proves from `WeakETH` holds, in Lean, under the site's text
 
    `CountKSat.exists_tmW` then yields the `TM2` machine (`reencoder_of_polyT`).
 
+## End to end, on OpenAI's toolchain
+
+`end-to-end/` builds the same bridge on Lean v4.34.1 (OpenAI's pins). It imports OpenAI's trusted challenge file
+unchanged, so it concludes exactly the hypothesis of their comparator-certified `main_of_weakETH`. It also states
+the composition:
+
+```lean
+theorem WeakETHBridge.EndToEnd.siteWeakETH_implies_mainStatement
+    (hOAI : WeakETH → MainStatement) : SiteWeakETH → MainStatement
+```
+
+So the site's Weak ETH implies OpenAI's essentially tight Ω(n·√log n) lower bound for multitape integer
+multiplication. This rests on our Lean proof plus OpenAI's certificate for `main_of_weakETH`; see
+`end-to-end/README.md`.
+
 ## Building
 
 Lean `v4.33.1`. Mathlib `v4.33.1` (commit `0df444a3`) is the pin used by Left to Solve, and also the one
