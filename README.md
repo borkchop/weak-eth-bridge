@@ -38,7 +38,9 @@ So any result OpenAI proves from `WeakETH` holds, in Lean, under the site's text
    - one `TM2` step simulates one multitape step;
    - the time bound is `(2|K|+4)(t+n+1)` (`Sim.simulate`).
 3. **Stage C1 (composition).** `Compose.compose` runs two `FinTM2` machines one after the other, with time
-   `m₂ + 2|l'| + 2 + m₁`. Mathlib has no such lemma that we know of.
+   `m₂ + 2|l'| + 2 + m₁`. Merged Mathlib has no composition lemma yet. Two open Mathlib PRs prove it, with the same
+   two-pass transfer and a polynomial-time conclusion: leanprover-community/mathlib4#44441 (vincentqb, building on
+   #44440) and #46794 (tempico). The version here states the exact step count instead.
 4. **Stage C2a–b (re-encoding).** `ReEnc.reenc` maps a site input to OpenAI's encoding of the formula with
    its variables renamed. Malformed inputs map to a fixed unsatisfiable formula. Proved about it:
    - correctness (`satAnswer = threeSATDec`);
