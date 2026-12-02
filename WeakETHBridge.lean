@@ -1,3 +1,19 @@
+import CountKSat.Host
+import ToTuring.Lib.Bool
+import ToTuring.Lib.Int
+import ToTuring.Lib.List1
+import ToTuring.Lib.List1b
+import ToTuring.Lib.List2
+import ToTuring.Lib.List3
+import ToTuring.Lib.Nat1
+import ToTuring.Lib.Nat1b
+import ToTuring.Lib.Nat2
+import ToTuring.Lib.Table
+import ToTuring.Lib.Unary
+import ToTuring.Closure.Basic
+import ToTuring.Closure.Cases
+import ToTuring.Closure.Fold
+import Mathlib
 /-
 Copyright 2026 borkchop. Licensed under the Apache License, Version 2.0 (see LICENSE).
 
@@ -6,11 +22,14 @@ file lean/ComparatorChallenges/MultitapeWeakETH.lean, lines 19-175), Copyright O
 the Apache License, Version 2.0. Modification: a closing `end OAI.Computability` was added so the
 excerpt is a complete namespace block; nothing else in the excerpt was changed.
 
+It also uses, as a dependency (not copied), the polynomial-time toolkit `Groundwork` and the theorem
+`CountKSat.exists_tmW` from anthropics/formal-math (commit 487d55985d80f85f6b749248c513ec43eae38336,
+directory eth/), Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0.
+
 It also contains the definitions of the Lean statement drafted for the Left to Solve problem proposal
 "The Weak Exponential Time Hypothesis (Satisfiability Hypothesis)"
 (lefttosolve2/open-math-agents pull request 167973).
 -/
-import Mathlib
 
 /-! ## OpenAI definitions, copied verbatim from openai/math@3344da5 lean/ComparatorChallenges/MultitapeWeakETH.lean (Apache-2.0). -/
 
@@ -2198,3 +2217,498 @@ end WeakETHBridge
 
 #print axioms WeakETHBridge.simulationHypothesis_of_reencoder
 #print axioms WeakETHBridge.siteWeakETH_implies_openAI_WeakETH''
+
+/-! # Stage C2c (part 1): the re-encoder's pieces in polynomial time -/
+
+namespace WeakETHBridge.Poly
+
+open Groundwork Groundwork.PolyT OMA.S_weak_exponential_time_hypothesis
+
+set_option autoImplicit false
+
+/-- `readUnary` without recursion. -/
+def readUnary' (x : List Bool) : Option (ℕ × List Bool) :=
+  if (x.dropWhile (· = true)).isEmpty then none
+  else some ((x.takeWhile (· = true)).length, (x.dropWhile (· = true)).tail)
+
+theorem readUnary_eq (x : List Bool) : readUnary x = readUnary' x := by
+  induction x with
+  | nil => rfl
+  | cons b l ih =>
+    cases b
+    · simp [readUnary, readUnary']
+    · simp only [readUnary, ih, readUnary']
+      split <;> simp_all
+
+theorem polyT_readUnary : PolyT readUnary := by
+  refine PolyT.congr (f := readUnary') ?_ (fun x => (readUnary_eq x).symm)
+  unfold readUnary'
+  fun_prop
+
+theorem bval_append_single (r : List Bool) (b : Bool) :
+    bval (r ++ [b]) = bval r + b.toNat * 2 ^ r.length := by
+  induction r with
+  | nil => cases b <;> rfl
+  | cons c r ih => rw [List.cons_append, bval_cons, bval_cons, ih, List.length_cons, pow_succ]; ring
+
+theorem bitsToNat_foldl (bs : List Bool) (acc : ℕ) :
+    bs.foldl (fun acc b => 2 * acc + if b then 1 else 0) acc = bval bs.reverse + acc * 2 ^ bs.length := by
+  induction bs generalizing acc with
+  | nil => simp [bval]
+  | cons b bs ih =>
+    rw [List.foldl_cons, ih, List.reverse_cons, bval_append_single, List.length_reverse,
+      List.length_cons, pow_succ]
+    cases b <;> simp <;> ring
+
+theorem polyT_bitsToNat : PolyT bitsToNat := by
+  refine PolyT.congr (f := fun bs => bval bs.reverse) (by fun_prop) (fun bs => ?_)
+  unfold bitsToNat; rw [bitsToNat_foldl]; simp
+
+/-- Splitting into blocks of `m`, without arrays. -/
+def chunkL {α : Type} (m : ℕ) (l : List α) : List (List α) :=
+  (List.range ((l.length + m - 1) / m)).map fun i => (l.drop (i * m)).take m
+
+theorem chunkL_single {α : Type} (m : ℕ) (a : List α) (h1 : 1 ≤ a.length) (h2 : a.length ≤ m) :
+    chunkL m a = [a] := by
+  unfold chunkL
+  have : (a.length + m - 1) / m = 1 := by
+    exact Nat.div_eq_of_lt_le (by omega) (by omega)
+  rw [this]; simp [List.take_of_length_le h2]
+
+theorem chunkL_cons {α : Type} (m : ℕ) (a r : List α) (ha : a.length = m) (hm : 0 < m) :
+    chunkL m (a ++ r) = a :: chunkL m r := by
+  unfold chunkL
+  have hk : (a.length + r.length + m - 1) / m = (r.length + m - 1) / m + 1 := by
+    rw [ha]
+    have : m + r.length + m - 1 = (r.length + m - 1) + m * 1 := by omega
+    rw [this, Nat.add_mul_div_left _ _ hm]
+  rw [List.length_append, hk, List.range_succ_eq_map, List.map_cons, List.map_map]
+  congr 1
+  · simp [← ha]
+  · apply List.map_congr_left
+    intro i _
+    simp only [Function.comp]
+    rw [Nat.succ_mul, Nat.add_comm, ← List.drop_drop, ← ha, List.drop_left]
+
+theorem go_eq {α : Type} (m : ℕ) (hm : 0 < m) : ∀ (xs : List α) (a : Array α) (b : Array (List α)),
+    1 ≤ a.size → a.size ≤ m →
+    List.toChunks.go m xs a b = b.toList ++ chunkL m (a.toList ++ xs) := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro a b h1 h2
+    simp only [List.toChunks.go, Array.toList_push, List.append_nil]
+    rw [chunkL_single m a.toList (by simpa using h1) (by simpa using h2)]
+  | cons x xs ih =>
+    intro a b h1 h2
+    simp only [List.toChunks.go]
+    split
+    · next h =>
+      have hs : a.size = m := by simpa using h
+      rw [ih _ _ (by simp) (by simp; omega)]
+      have : a.toList ++ x :: xs = a.toList ++ ([x] ++ xs) := rfl
+      rw [this, chunkL_cons m a.toList _ (by simpa using hs) hm]
+      simp
+    · next h =>
+      have hne : a.size ≠ m := by simpa using h
+      have hlt : a.size < m := by omega
+      rw [ih _ _ (by simp) (by simpa using hlt)]
+      simp
+
+theorem toChunks_eq {α : Type} (m : ℕ) (hm : 0 < m) (l : List α) : l.toChunks m = chunkL m l := by
+  cases l with
+  | nil =>
+    simp [List.toChunks, chunkL, hm]
+  | cons x xs =>
+    obtain ⟨k, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+    show List.toChunks.go (k + 1) xs #[x] #[] = _
+    rw [go_eq (k + 1) hm xs #[x] #[] (by simp) (by simp)]
+    simp
+
+theorem chunk_count_le (n m : ℕ) : (n + m - 1) / m ≤ n := by
+  rcases Nat.eq_zero_or_pos m with rfl | hm
+  · simp
+  rcases Nat.eq_zero_or_pos n with rfl | hn
+  · simp; omega
+  apply Nat.div_le_of_le_mul
+  obtain ⟨a, rfl⟩ : ∃ a, m = a + 1 := ⟨m - 1, by omega⟩
+  obtain ⟨b, rfl⟩ : ∃ b, n = b + 1 := ⟨n - 1, by omega⟩
+  have : 0 ≤ a * b := Nat.zero_le _
+  ring_nf; omega
+
+@[fun_prop] theorem polyT_chunkL {α β : Type} [Enc α] [Enc β] {m : α → ℕ} {l : α → List β} (hm : PolyT m)
+    (hl : PolyT l) : PolyT (fun x => chunkL (m x) (l x)) := by
+  unfold chunkL
+  have hk : Unary (fun x => ((l x).length + m x - 1) / m x) :=
+    Unary.of_le (Unary.of_length hl) (by fun_prop) (fun x => chunk_count_le _ _)
+  exact PolyT.map (f := fun x i => ((l x).drop (i * m x)).take (m x)) (by fun_prop) (PolyT.range hk)
+
+@[fun_prop] theorem polyT_bitsToNat' {α : Type} [Enc α] {f : α → List Bool} (hf : PolyT f) :
+    PolyT (fun x => bitsToNat (f x)) := PolyT.comp polyT_bitsToNat hf
+
+@[fun_prop] theorem polyT_readUnary' {α : Type} [Enc α] {f : α → List Bool} (hf : PolyT f) :
+    PolyT (fun x => readUnary (f x)) := PolyT.comp polyT_readUnary hf
+
+/-- The decoder's body after the header. -/
+def decBody (p : ℕ × List Bool) : Option (List (List Lit)) :=
+  if p.2 ≠ [] ∧ ((chunkL (p.1 + 1) p.2).all fun c => c.length == p.1 + 1) = true ∧
+      (chunkL (p.1 + 1) p.2).length % 3 = 0 then
+    some (chunkL 3 ((chunkL (p.1 + 1) p.2).map fun c => (c.headD false, bitsToNat c.tail)))
+  else if p.2 = [] then some [] else none
+
+theorem decode_eq (x : List Bool) : decode3CNF x = (readUnary x).bind decBody := by
+  unfold decode3CNF
+  rcases readUnary x with _ | ⟨w, rest⟩
+  · rfl
+  · dsimp only [bind, Option.bind]
+    simp only [decBody, toChunks_eq _ (Nat.succ_pos w), toChunks_eq 3 (by norm_num : 0 < 3)]
+
+theorem polyT_decBody : PolyT decBody := by
+  unfold decBody
+  fun_prop
+
+theorem polyT_decode : PolyT decode3CNF := by
+  refine PolyT.congr (f := fun x => (readUnary x).bind decBody) ?_ (fun x => (decode_eq x).symm)
+  exact PolyT.optionBind (f := fun _ p => decBody p) (PolyT.comp polyT_decBody PolyT.id'.snd) (by fun_prop)
+
+/-! ## Lexicographic comparison of number lists -/
+
+/-- `a < b` lexicographically: compare at the first position where they differ, else by length. -/
+def lexLt (a b : List ℕ) : Bool :=
+  match (a.zip b).find? (fun p => p.1 != p.2) with
+  | some p => decide (p.1 < p.2)
+  | none => decide (a.length < b.length)
+
+theorem lexLt_eq : ∀ a b : List ℕ, lexLt a b = decide (a < b)
+  | [], [] => by simp [lexLt]
+  | [], _ :: _ => by simp [lexLt]
+  | _ :: _, [] => by simp [lexLt]
+  | x :: a, y :: b => by
+    have ih := lexLt_eq a b
+    by_cases h : x = y
+    · subst h
+      have e : decide (x :: a < x :: b) = decide (a < b) := by simp [List.cons_lt_cons_iff]
+      rw [e, ← ih]
+      unfold lexLt
+      simp only [List.zip_cons_cons, List.find?_cons, bne_self_eq_false, List.length_cons]
+      generalize (a.zip b).find? (fun p => p.1 != p.2) = o
+      cases o <;> simp
+    · unfold lexLt
+      simp [h, List.cons_lt_cons_iff]
+
+@[fun_prop] theorem polyT_lexLt {α : Type} [Enc α] {a b : α → List ℕ} (ha : PolyT a) (hb : PolyT b) :
+    PolyT (fun x => lexLt (a x) (b x)) := by
+  have e : ∀ x, ((((a x).zip (b x)).find? (fun p => p.1 != p.2)).elim (decide ((a x).length < (b x).length))
+      (fun p => decide (p.1 < p.2))) = lexLt (a x) (b x) := by
+    intro x; unfold lexLt; cases ((a x).zip (b x)).find? (fun p => p.1 != p.2) <;> rfl
+  refine PolyT.congr ?_ e
+  fun_prop
+
+/-! ## Sorting without duplicates, by rank -/
+
+/-- The `k`-th element is the one with exactly `k` smaller distinct elements. -/
+def rankSort {β : Type} [DecidableEq β] (lt : β → β → Bool) (d : β) (l : List β) : List β :=
+  (List.range l.dedup.length).map fun k =>
+    (l.dedup.find? fun e => l.dedup.countP (fun y => lt y e) == k).getD d
+
+theorem countP_lt_sorted {β : Type} [LinearOrder β] : ∀ (S : List β), S.Pairwise (· < ·) →
+    ∀ (j : ℕ) (hj : j < S.length), S.countP (fun y => decide (y < S[j])) = j
+  | [], _, j, hj => by simp at hj
+  | a :: S, hS, 0, _ => by
+    rw [List.pairwise_cons] at hS
+    simp only [List.getElem_cons_zero, List.countP_cons, lt_self_iff_false, decide_false]
+    rw [List.countP_eq_zero.2]
+    · rfl
+    · intro y hy; simp [le_of_lt (hS.1 y hy)]
+  | a :: S, hS, j + 1, hj => by
+    rw [List.pairwise_cons] at hS
+    simp only [List.getElem_cons_succ, List.countP_cons]
+    have hj' : j < S.length := by simpa using hj
+    rw [countP_lt_sorted S hS.2 j hj']
+    simp [hS.1 _ (List.getElem_mem hj')]
+
+theorem rankSort_eq {β : Type} [LinearOrder β] (lt : β → β → Bool) (hlt : ∀ y e, lt y e = decide (y < e))
+    (d : β) (l : List β) : rankSort lt d l = (l.toFinset).sort (· ≤ ·) := by
+  set S := (l.toFinset).sort (· ≤ ·) with hSdef
+  have hS : S.Pairwise (· < ·) :=
+    (List.Pairwise.and (Finset.pairwise_sort (l.toFinset) (· ≤ ·)) (Finset.sort_nodup _ _)).imp
+      fun h => lt_of_le_of_ne h.1 h.2
+  have hmem : ∀ x, x ∈ l.dedup ↔ x ∈ S := by intro x; simp [S]
+  have hperm : l.dedup.Perm S := (List.perm_ext_iff_of_nodup (List.nodup_dedup l) (Finset.sort_nodup _ _)).2 hmem
+  have hlen : l.dedup.length = S.length := hperm.length_eq
+  have hcount : ∀ e, l.dedup.countP (fun y => lt y e) = S.countP (fun y => decide (y < e)) := by
+    intro e; simp only [hlt]; exact hperm.countP_eq _
+  unfold rankSort
+  apply List.ext_getElem
+  · simp [hlen]
+  · intro k h1 h2
+    simp only [List.getElem_map, List.getElem_range]
+    have hk : k < S.length := by simpa using h2
+    have key : (l.dedup.find? fun e => l.dedup.countP (fun y => lt y e) == k) = some S[k] := by
+      have hp : ∀ e ∈ l.dedup, (l.dedup.countP (fun y => lt y e) == k) = true ↔ e = S[k] := by
+        intro e he
+        obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ((hmem e).1 he)
+        rw [hcount, countP_lt_sorted S hS j hj, beq_iff_eq]
+        constructor
+        · rintro rfl; rfl
+        · intro h; exact (List.Nodup.getElem_inj_iff (Finset.sort_nodup _ _)).1 h
+      rcases h : l.dedup.find? (fun e => l.dedup.countP (fun y => lt y e) == k) with _ | e
+      · exfalso
+        rw [List.find?_eq_none] at h
+        have hm : S[k] ∈ l.dedup := (hmem _).2 (List.getElem_mem hk)
+        exact h _ hm ((hp _ hm).2 rfl)
+      · have he := List.mem_of_find?_eq_some h
+        have hpe := List.find?_some h
+        rw [(hp e he).1 hpe]
+    rw [key]; rfl
+
+theorem polyT_rankSort {α β : Type} [Enc α] [Enc β] [DecidableEq β] [EqT β] {lt : β → β → Bool}
+    (hlt : PolyT fun p : β × β => lt p.1 p.2) (d : β) {l : α → List β} (hl : PolyT l) :
+    PolyT (fun x => rankSort lt d (l x)) := by
+  unfold rankSort
+  have hlt' : ∀ {γ : Type} [Enc γ] {a b : γ → β}, PolyT a → PolyT b → PolyT (fun z => lt (a z) (b z)) :=
+    fun ha hb => PolyT.comp hlt (PolyT.prodMk ha hb)
+  have hD : PolyT fun x => (l x).dedup := by fun_prop
+  have hk : Unary fun x => (l x).dedup.length := Unary.of_length hD
+  refine PolyT.map (f := fun x k => ((l x).dedup.find? fun e => (l x).dedup.countP (fun y => lt y e) == k).getD d)
+    ?_ (PolyT.range hk)
+  refine PolyT.optionGetD ?_ (PolyT.const d)
+  refine PolyT.find? (f := fun (p : α × ℕ) (e : β) => (l p.1).dedup.countP (fun y => lt y e) == p.2)
+    ?_ (by fun_prop)
+  refine PolyT.beq' ?_ (by fun_prop)
+  exact PolyT.countP (f := fun (q : (α × ℕ) × β) (y : β) => lt y q.2) (hlt' (by fun_prop) (by fun_prop))
+    (by fun_prop)
+
+/-! ## OpenAI's output format as list operations -/
+
+open OAI.Algorithms.SubexponentialSAT.Encoding
+
+theorem frame_eq (bs : List Bool) : frame bs = bs.flatMap (fun b => [true, b]) ++ [false] := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih => simp only [frame, List.foldr_cons] at ih ⊢; rw [ih]; simp
+
+theorem encodeList_eq {γ : Type} (enc : γ → List Bool) (xs : List γ) :
+    encodeList enc xs = xs.flatMap (fun a => true :: frame (enc a)) ++ [false] := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih => simp only [encodeList, ih, List.flatMap_cons, List.cons_append, List.append_assoc]
+
+/-- A unary number capped by a unary bound (the cap never bites on valid codes). -/
+def capNat (n : ℕ) (q : ℕ) : List Bool := (List.replicate (min q n) ()).map (fun _ => true) ++ [false]
+
+theorem capNat_eq (n q : ℕ) (h : q ≤ n) : capNat n q = encodeNat q := by
+  simp [capNat, encodeNat, Nat.min_eq_left h, List.map_replicate]
+
+@[fun_prop] theorem polyT_capNat {α : Type} [Enc α] {L : α → List Bool} {q : α → ℕ} (hL : PolyT L) (hq : PolyT q) :
+    PolyT (fun x => capNat (3 * (L x).length + 1) (q x)) := by
+  unfold capNat
+  have hU : Unary fun x => min (q x) (3 * (L x).length + 1) :=
+    Unary.of_le ((Unary.const 3).mul (Unary.of_length hL) |>.add (Unary.const 1)) (by fun_prop)
+      (fun x => Nat.min_le_right _ _)
+  have hR : PolyT fun x => List.replicate (min (q x) (3 * (L x).length + 1)) () := hU
+  exact PolyT.append (PolyT.map (f := fun _ _ => true) (PolyT.const true) hR) (PolyT.const _)
+
+/-! ## The re-encoder as list operations -/
+
+def ltN (a b : ℕ) : Bool := decide (a < b)
+
+def fr (bs : List Bool) : List Bool := bs.flatMap (fun b => [true, b]) ++ [false]
+
+/-- Occurring variables, sorted. -/
+def vsOf (F : List (List Lit)) : List ℕ := rankSort ltN 0 (F.flatten.map Prod.snd)
+
+/-- Sorted literal codes of one clause. -/
+def codesOf (vs : List ℕ) (C : List Lit) : List ℕ :=
+  rankSort ltN 0 (C.map fun l => 2 * vs.idxOf l.2 + if l.1 then 1 else 0)
+
+/-- The body for a decoded formula; `x` only supplies the unary cap. -/
+def body (x : List Bool) (F : List (List Lit)) : List Bool :=
+  capNat (3 * x.length + 1) (vsOf F).length ++
+    ((rankSort lexLt [] (F.map (codesOf (vsOf F)))).flatMap (fun a =>
+      true :: fr ((a.flatMap fun q => true :: fr (capNat (3 * x.length + 1) q)) ++ [false]))) ++ [false]
+
+/-- The re-encoder, list version. `badEnc` is the encoding of the fixed unsatisfiable formula. -/
+def renc (badEnc : List Bool) (x : List Bool) : List Bool := (decode3CNF x).elim badEnc (body x)
+
+@[fun_prop] theorem polyT_ltN {α : Type} [Enc α] {a b : α → ℕ} (ha : PolyT a) (hb : PolyT b) :
+    PolyT (fun x => ltN (a x) (b x)) := by unfold ltN; fun_prop
+
+@[fun_prop] theorem polyT_fr {α : Type} [Enc α] {a : α → List Bool} (ha : PolyT a) :
+    PolyT (fun x => fr (a x)) := by unfold fr; fun_prop
+
+@[fun_prop] theorem polyT_vsOf {α : Type} [Enc α] {F : α → List (List Lit)} (hF : PolyT F) :
+    PolyT (fun x => vsOf (F x)) := by
+  unfold vsOf
+  exact polyT_rankSort (by fun_prop) 0 (by fun_prop)
+
+@[fun_prop] theorem polyT_codesOf {α : Type} [Enc α] {vs : α → List ℕ} {C : α → List Lit} (hv : PolyT vs)
+    (hC : PolyT C) : PolyT (fun x => codesOf (vs x) (C x)) := by
+  unfold codesOf
+  exact polyT_rankSort (by fun_prop) 0 (by fun_prop)
+
+theorem polyT_body : PolyT (fun p : List Bool × List (List Lit) => body p.1 p.2) := by
+  unfold body
+  have hS : PolyT fun p : List Bool × List (List Lit) => rankSort lexLt [] (p.2.map (codesOf (vsOf p.2))) :=
+    polyT_rankSort (by fun_prop) [] (by fun_prop)
+  fun_prop
+
+theorem polyT_renc (badEnc : List Bool) : PolyT (renc badEnc) := by
+  unfold renc
+  exact PolyT.optionElim polyT_decode (PolyT.const badEnc) polyT_body
+
+end WeakETHBridge.Poly
+
+/-! # Stage C2c: the re-encoder in polynomial time (via Anthropic's `Groundwork` toolkit) -/
+
+namespace WeakETHBridge.C2c
+
+open Groundwork OMA.S_weak_exponential_time_hypothesis
+
+/-- The re-encoding as a stepped computation: all the work in `init`, no steps. -/
+def M (hp : PolyT ReEnc.reenc) : Stepped (List Bool) (List Bool) where
+  σ := List Bool
+  init := ReEnc.reenc
+  step := id
+  out := some
+
+instance (hp : PolyT ReEnc.reenc) : IsPolyT (M hp) where
+  enc := inferInstanceAs (Enc (List Bool))
+  carried := inferInstanceAs (Carried (List Bool))
+  init := hp
+  step := by show PolyT (fun x : List Bool => x); fun_prop
+  out := by show PolyT (fun x : List Bool => some x); fun_prop
+
+theorem size_list_bool (l : List Bool) : HasSize.size l = 2 * l.length + 1 := by
+  show (l.map fun x => HasSize.size x + 1).sum + 1 = _
+  induction l with
+  | nil => rfl
+  | cons b l ih =>
+    simp only [List.map_cons, List.sum_cons, List.length_cons] at ih ⊢
+    have : HasSize.size b = 1 := rfl
+    omega
+
+theorem reenc_len_le (x : List Bool) : (ReEnc.reenc x).length ≤ (x.length + 1) ^ 3 + 6 := by
+  by_cases hx : x = []
+  · subst hx; rw [ReEnc.reenc_nil, ReEnc.bad_length]; omega
+  · have := ReEnc.reenc_length x hx; omega
+
+/-- If `reenc` is `PolyT`, the re-encoder hypothesis holds. -/
+theorem reencoder_of_polyT (hp : PolyT ReEnc.reenc) : ReencoderHypothesis := by
+  obtain ⟨N, q, -, hN⟩ := CountKSat.exists_tmW (M hp)
+  let B : ℕ → ℕ := fun n => q * (n + (2 * ((n + 1) ^ 3 + 6) + 1) + 1) ^ q
+  have run : ∀ x : List Bool, Nonempty (Turing.TM2OutputsInTime N.tm (List.map N.inputAlphabet.invFun x)
+      (some (List.map N.outputAlphabet.invFun (ReEnc.reenc x))) (B x.length)) := by
+    intro x
+    have hr : (M hp).Runs x 0 (HasSize.size (ReEnc.reenc x)) (ReEnc.reenc x) :=
+      Stepped.Reaches.halt rfl le_rfl
+    obtain ⟨o⟩ := hN x 0 _ _ hr
+    refine Compose.outputsInTime_mono o ?_
+    have hs : HasSize.size (ReEnc.reenc x) ≤ 2 * ((x.length + 1) ^ 3 + 6) + 1 := by
+      rw [size_list_bool]; have := reenc_len_le x; omega
+    simp only [B, zero_add, mul_one]
+    exact Nat.mul_le_mul_left _ (Nat.pow_le_pow_left (by omega) _)
+  refine ⟨⟨⟨N.tm, N.inputAlphabet, N.outputAlphabet⟩, B, fun x => Classical.choice (run x)⟩,
+    q * 16 ^ q, 3 * q, fun n => ?_⟩
+  show q * (n + (2 * ((n + 1) ^ 3 + 6) + 1) + 1) ^ q ≤ q * 16 ^ q * (n + 1) ^ (3 * q)
+  have h1 : n + (2 * ((n + 1) ^ 3 + 6) + 1) + 1 ≤ 16 * (n + 1) ^ 3 := by
+    have : n + 1 ≤ (n + 1) ^ 3 := Nat.le_self_pow (by norm_num) _
+    have : 1 ≤ (n + 1) ^ 3 := Nat.one_le_pow _ _ (by omega)
+    omega
+  calc q * (n + (2 * ((n + 1) ^ 3 + 6) + 1) + 1) ^ q ≤ q * (16 * (n + 1) ^ 3) ^ q :=
+        Nat.mul_le_mul_left _ (Nat.pow_le_pow_left h1 _)
+    _ = q * 16 ^ q * (n + 1) ^ (3 * q) := by rw [mul_pow, ← pow_mul]; ring
+
+end WeakETHBridge.C2c
+
+#print axioms WeakETHBridge.C2c.reencoder_of_polyT
+
+/-! ## The list re-encoder equals `reenc` -/
+
+namespace WeakETHBridge.C2c
+
+open OMA.S_weak_exponential_time_hypothesis OAI.Algorithms.SubexponentialSAT
+open OAI.Algorithms.SubexponentialSAT.Encoding WeakETHBridge.Poly Groundwork
+
+theorem vsOf_eq (F : List (List Lit)) : vsOf F = ReEnc.vars F :=
+  rankSort_eq ltN (fun _ _ => rfl) 0 _
+
+theorem codesOf_eq (F : List (List Lit)) (C : List Lit) (hC : C ∈ F) :
+    codesOf (ReEnc.vars F) C = clauseNumbers (ReEnc.clause F C hC) := by
+  unfold codesOf clauseNumbers ReEnc.clause
+  rw [rankSort_eq ltN (fun _ _ => rfl) 0]
+  congr 1
+  ext q
+  simp [literalCode, ReEnc.ren]
+  constructor
+  · rintro (⟨b, hb, rfl⟩ | ⟨b, hb, rfl⟩)
+    · exact ⟨_, Or.inl ⟨b, hb, rfl⟩, by simp⟩
+    · exact ⟨_, Or.inr ⟨b, hb, rfl⟩, by simp⟩
+  · rintro ⟨a, (⟨b, hb, rfl⟩ | ⟨b, hb, rfl⟩), rfl⟩
+    · left; exact ⟨b, hb, by simp⟩
+    · right; exact ⟨b, hb, by simp⟩
+
+theorem cs_eq (F : List (List Lit)) :
+    rankSort lexLt [] (F.map (codesOf (vsOf F))) = cnfNumbers (ReEnc.cnf F) := by
+  have h1 : rankSort lexLt [] (F.map (codesOf (vsOf F))) =
+      ((F.map (codesOf (vsOf F))).toFinset).sort (· ≤ ·) := by
+    convert rankSort_eq lexLt (fun a b => (lexLt_eq a b).trans (decide_eq_decide.mpr Iff.rfl)) []
+      (F.map (codesOf (vsOf F)))
+  rw [h1, vsOf_eq]
+  unfold cnfNumbers ReEnc.cnf
+  congr 1
+  ext D
+  simp only [List.mem_toFinset, List.mem_map, Finset.mem_image, List.mem_attach, true_and, Subtype.exists]
+  constructor
+  · rintro ⟨C, hC, rfl⟩
+    exact ⟨_, ⟨C, hC, rfl⟩, (codesOf_eq F C hC).symm⟩
+  · rintro ⟨_, ⟨C, hC, rfl⟩, rfl⟩
+    exact ⟨C, hC, codesOf_eq F C hC⟩
+
+
+theorem code_lt {v : ℕ} (G : SAT.CNF (Fin v)) (a : List ℕ) (ha : a ∈ cnfNumbers G) (q : ℕ) (hq : q ∈ a) :
+    q < 2 * v := by
+  unfold cnfNumbers at ha
+  rw [Finset.mem_sort, Finset.mem_image] at ha
+  obtain ⟨D, -, rfl⟩ := ha
+  unfold clauseNumbers at hq
+  rw [Finset.mem_sort, Finset.mem_image] at hq
+  obtain ⟨l, -, rfl⟩ := hq
+  have := l.variable.isLt
+  unfold literalCode; split <;> omega
+
+theorem renc_eq (x : List Bool) : renc (encodeCNF ReEnc.bad) x = ReEnc.reenc x := by
+  unfold renc ReEnc.reenc ReEnc.out
+  rcases h : decode3CNF x with _ | F
+  · rfl
+  · simp only [Option.elim]
+    unfold body
+    have hv : (ReEnc.vars F).length ≤ x.length := by
+      have := (ReEnc.decode_facts h).2; have := ReEnc.vars_length_le F; omega
+    rw [cs_eq, vsOf_eq, capNat_eq _ _ (by omega), encodeCNF, encodeCNFBody, encodeList_eq,
+      List.append_assoc]
+    congr 2
+    apply List.flatMap_congr
+    intro a ha
+    rw [fr, frame_eq, encodeList_eq]
+    congr 3
+    apply congrArg (· ++ [false])
+    apply List.flatMap_congr
+    intro q hq
+    rw [fr, frame_eq, capNat_eq _ _ (by have := code_lt _ a ha q hq; omega)]
+
+/-- **Stage C2c.** The re-encoder runs in polynomial time on Mathlib's `TM2`. -/
+theorem polyT_reenc : PolyT ReEnc.reenc :=
+  (polyT_renc (encodeCNF ReEnc.bad)).congr renc_eq
+
+theorem reencoderHypothesis : ReencoderHypothesis := reencoder_of_polyT polyT_reenc
+
+/-- **The bridge, unconditional**: the site's Weak ETH implies OpenAI's `WeakETH`. -/
+theorem siteWeakETH_implies_openAI_WeakETH_unconditional :
+    OMA.S_weak_exponential_time_hypothesis.SiteWeakETH → OAI.Computability.MultitapeWeakETH.WeakETH :=
+  siteWeakETH_implies_openAI_WeakETH'' reencoderHypothesis
+
+
+end WeakETHBridge.C2c
+
+#print axioms WeakETHBridge.C2c.siteWeakETH_implies_openAI_WeakETH_unconditional

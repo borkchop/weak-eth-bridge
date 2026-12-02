@@ -6,5 +6,12 @@ name = "mathlib"
 scope = "leanprover-community"
 rev = "v4.33.1"
 
+# Anthropic's ETH formalization: the polynomial-time toolkit for Mathlib's TM2 (Apache-2.0).
+[[require]]
+name = "eth"
+git = "https://github.com/anthropics/formal-math"
+rev = "487d55985d80f85f6b749248c513ec43eae38336"
+subDir = "eth"
+
 [[lean_lib]]
 name = "WeakETHBridge"
