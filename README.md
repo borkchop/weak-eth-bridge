@@ -1,4 +1,4 @@
-# Weak ETH bridge (Stages A, B and C1)
+# Weak ETH bridge (Stages A, B, C1 and C2a–b)
 
 A Lean 4 / Mathlib proof that the Weak Exponential Time Hypothesis as stated for
 [Left to Solve](https://lefttosolve.com) (Mathlib `TM2` machines, inputs as bitstrings, a
@@ -85,11 +85,37 @@ construction, independent of Weak ETH:
 - the transfer moves `A`'s output through the temporary stack onto `B`'s input stack, in order;
 - then `B`'s program runs.
 
+## Stage C2a–b: only the re-encoder's running time remains
+
+```lean
+def WeakETHBridge.ReEnc.reenc (x : List Bool) : List Bool   -- explicit, total
+
+def WeakETHBridge.ReencoderHypothesis : Prop :=
+  ∃ (R : TM2ComputableInTime (id : List Bool → List Bool) id ReEnc.reenc) (c d : ℕ),
+    ∀ n, R.time n ≤ c * (n + 1) ^ d
+
+theorem WeakETHBridge.simulationHypothesis_of_reencoder :
+    ReencoderHypothesis → SimulationHypothesis
+
+theorem WeakETHBridge.siteWeakETH_implies_openAI_WeakETH'' (hR : ReencoderHypothesis) :
+    SiteWeakETH → WeakETH
+```
+
+All report only `propext`, `Classical.choice`, `Quot.sound`.
+
+`reenc x` decodes the site input. If it's malformed, `reenc` outputs the encoding of a fixed unsatisfiable formula (one empty clause, no variables). Otherwise it renames the occurring variables to `0, …, v−1` and outputs OpenAI's `encodeCNF` of the result. Proved about it:
+- **Correctness:** `satAnswer = threeSATDec x`, so renaming preserves satisfiability, and malformed inputs map to "no".
+- **Width:** at most 3.
+- **Variables:** `v ≤ |x|`.
+- **Output length:** `|reenc x| ≤ (|x|+1)³` for `x ≠ []`. This uses the encoded-length identity, which sturdy4days also derived in the review of PR #167973.
+
+The reduction composes a re-encoder machine with Stage B's simulator one input at a time (`Compose.compose`). That keeps the variable count `v ≤ L` in the time bound. The empty input is charged a constant: the simulated machine's halting time on the fixed unsatisfiable formula, which is unique and independent of the time bound.
+
+So **the only remaining assumption is that one explicit, total string function runs in polynomial time on Mathlib's `TM2`.**
+
 ## Roadmap
 
-- Stage C2: the re-encoding transducer (site encoding → OpenAI's `encodeCNF` of the renamed formula) as a
-  polynomial-time `TM2` machine. Together with C1 and Stage B, this discharges `EncodingHypothesis`.
-  The output-length bound needed here was proved by sturdy4days (PR #167973 discussion).
+- Stage C2c: build that `TM2` machine (parse, rename, sort and deduplicate clauses, write the unary format) and prove its time bound. That discharges `ReencoderHypothesis`, which would make the bridge unconditional.
 
 ## Building
 
